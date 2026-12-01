@@ -23,7 +23,7 @@ func TestSnapshotSharedByBusinessAndComponents(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte(body)}})
 	}))
 	defer consul.Close()
-	env := lookup(environment(consul.URL))
+	env := lookup(environment(t, consul.URL))
 	store := NewStore()
 	view := NewView(store, env)
 	type business struct {
@@ -70,7 +70,7 @@ func TestSnapshotDecodeStrictAndAtomic(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte("auth: {issuer: test, unknown: private-value}\nmonitor: {port: 9091}")}})
 	}))
 	defer server.Close()
-	view := NewView(NewStore(), lookup(environment(server.URL)))
+	view := NewView(NewStore(), lookup(environment(t, server.URL)))
 	target := struct {
 		Auth struct {
 			Issuer string `yaml:"issuer"`

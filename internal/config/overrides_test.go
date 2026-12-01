@@ -37,7 +37,7 @@ func loadFilesThroughConsul(t *testing.T, files map[string]string) (Settings, er
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte(body)}})
 	}))
 	defer consul.Close()
-	return Load(context.Background(), lookup(environment(consul.URL)))
+	return Load(context.Background(), lookup(environment(t, consul.URL)))
 }
 
 // overrideMessages 提取 klog 消息正文，使断言不依赖日志时间和调用位置。

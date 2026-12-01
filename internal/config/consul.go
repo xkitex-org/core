@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/hashicorp/consul/api"
 )
+
+var errAgentConnection = errors.New("Consul Agent connection failed")
 
 // consulReader 在一次启动加载期间复用官方 SDK 客户端，不创建配置监听。
 type consulReader struct {
@@ -19,12 +23,12 @@ type consulReader struct {
 }
 
 // newConsulReader 创建启动期读取器，并返回释放其空闲连接的清理函数。
-func newConsulReader(endpoint *url.URL, token string) (*consulReader, func(), error) {
+func newConsulReader(address, token string) (*consulReader, error) {
 	// 独立传输器，关闭启动期空闲连接，不影响应用自己的 HTTP 连接池。
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 5 * time.Second}
+	transport := &http.Transport{IdleConnTimeout: 90 * time.Second}
 	configuration := &api.Config{
-		Address: endpoint.Host,
-		Scheme:  endpoint.Scheme,
+		Address: address,
+		Scheme:  "http",
 		Token:   token,
 		HttpClient: &http.Client{
 			Transport: transport,
@@ -36,9 +40,9 @@ func newConsulReader(endpoint *url.URL, token string) (*consulReader, func(), er
 	client, err := api.NewClient(configuration)
 	if err != nil {
 		transport.CloseIdleConnections()
-		return nil, nil, fmt.Errorf("core: create Consul configuration client failed")
+		return nil, fmt.Errorf("core: create Consul configuration client failed")
 	}
-	return &consulReader{client: client, token: token, transport: transport}, transport.CloseIdleConnections, nil
+	return &consulReader{client: client, token: token, transport: transport}, nil
 }
 
 // read 单次读取明确的 KV Key，失败时不返回配置正文或 SDK 响应正文。
@@ -47,6 +51,8 @@ func (r *consulReader) read(ctx context.Context, key string) ([]byte, error) {
 	pair, _, err := r.client.KV().Get(key, (&api.QueryOptions{Token: r.token}).WithContext(ctx))
 	if err != nil {
 		var status api.StatusError
+		var requestErr *url.Error
+		var networkErr *net.OpError
 		switch {
 		case errors.As(err, &status):
 			// SDK 的 StatusError 含响应正文，只保留状态码。
@@ -54,7 +60,9 @@ func (r *consulReader) read(ctx context.Context, key string) ([]byte, error) {
 		case errors.Is(err, context.Canceled):
 			return nil, fmt.Errorf("core: read Consul configuration %q: %w", key, context.Canceled)
 		case errors.Is(err, context.DeadlineExceeded):
-			return nil, fmt.Errorf("core: read Consul configuration %q: %w", key, context.DeadlineExceeded)
+			return nil, fmt.Errorf("core: read Consul configuration %q: %w: %w", key, errAgentConnection, context.DeadlineExceeded)
+		case errors.As(err, &requestErr) && (errors.As(err, &networkErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)):
+			return nil, fmt.Errorf("core: read Consul configuration %q: %w", key, errAgentConnection)
 		default:
 			// SDK 的解码错误也可能包含配置值，不向外暴露原始错误。
 			return nil, fmt.Errorf("core: read Consul configuration %q failed", key)
@@ -77,19 +85,8 @@ func (s Settings) ConsulClient() *api.Client {
 	return s.consul.client
 }
 
-// ConsulAgent 返回用于所有实例注册操作的固定 Agent 客户端。
-func (s Settings) ConsulAgent() *api.Client {
-	if s.agent == nil {
-		return nil
-	}
-	return s.agent.client
-}
-
 // CloseConsul 在所有注册和检查任务结束后释放该实例使用的连接池。
 func (s Settings) CloseConsul() {
-	if s.agent != nil && s.agent != s.consul {
-		s.agent.transport.CloseIdleConnections()
-	}
 	if s.consul != nil {
 		s.consul.transport.CloseIdleConnections()
 	}

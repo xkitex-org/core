@@ -112,7 +112,7 @@ func TestSentinelDynamicRulesProtectRealRPC(t *testing.T) {
 		defer cli.Close()
 	}
 	go func() {
-		done <- startWithSentinel(ctx, configEnvironment(consul.URL), func(_ context.Context, settings config.Settings, _ *lifecycle.State, exit <-chan error) server.Server {
+		done <- startWithSentinel(ctx, configEnvironment(t, consul.URL), func(_ context.Context, settings config.Settings, _ *lifecycle.State, exit <-chan error) server.Server {
 			options := middlewareOptions(NewMonitor(monitor), NewSentinel(controller))
 			options = append(options, server.WithListener(listener), server.WithExitSignal(func() <-chan error { return exit }), server.WithExitWaitTime(10*time.Millisecond))
 			return newServer(settings, options...)

@@ -85,7 +85,7 @@ func TestTwoServicesWithSameMethodShareOneListener(t *testing.T) {
 	}))
 	defer consul.Close()
 	go func() {
-		done <- start(context.Background(), configEnvironment(consul.URL), func(settings config.Settings) server.Server {
+		done <- start(context.Background(), configEnvironment(t, consul.URL), func(settings config.Settings) server.Server {
 			if settings.Port != port {
 				t.Errorf("configured port lost: got %d want %d", settings.Port, port)
 			}

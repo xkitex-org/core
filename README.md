@@ -18,15 +18,18 @@ err := x.Server(
 ```sh
 export X_SERVICE_GROUP=zmall
 export X_SERVICE_NAME=product
-export X_CONSUL_ADDR=127.0.0.1:8500
+export X_KITEX_REGISTRY=consul-server.consul.svc.cluster.local
+export POD_UID='<本 Pod 的 metadata.uid>'
 export X_CONSUL_TOKEN='<具有配置 Key 读取及本服务写入权限的 ACL Token>'
 ```
 
 GROUP 和 NAME 去除首尾空白后不能为空，以字母或数字开头，仅允许字母、数字、点、下划线和连字符，拒绝路径分隔符或目录跳转。应用服务名固定为 `GROUP-NAME`；示例为 `zmall-product`，不从 YAML 的 service.name 读取，也不改变 IDL Service 名。
 
-使用官方 `github.com/hashicorp/consul/api` SDK，固定从 Consul KV `config/GROUP/NAME/application.yaml` 读取全局配置，示例为 `config/zmall/product/application.yaml`。不使用 X_CONFIG_KEY，不回退到本地文件或其他 Key。X_CONSUL_ADDR 支持 host:port（默认 HTTP）或完整 HTTP(S) 地址；不能包含账号密码、路径、查询参数或片段。Token 仅作为请求头发送。
+使用官方 `github.com/hashicorp/consul/api` SDK，从固定 Consul KV `config/GROUP/NAME/application.yaml` 读取全局配置。示例为 `config/zmall/product/application.yaml`。上面的 `POD_UID` 在 Deployment 中通过 Downward API 的 `fieldRef.fieldPath: metadata.uid` 注入。
 
-可选的 `X_CONSUL_AGENT_ADDR` 使用相同地址格式，指定唯一的 Consul Agent，注册、健康续约、维护和注销始终使用这个地址。未配置时使用 `X_CONSUL_ADDR`，此时该地址必须直连单个 Agent。若 KV 地址是转发到多个 Agent 的 Service、代理或 DNS 记录，须为 `X_CONSUL_AGENT_ADDR` 单独填入固定节点地址，例如 `http://consul-server-0.consul-server.consul-system.svc.cluster.local:8500`。两个端点使用同一 ACL Token。
+`X_KITEX_REGISTRY` 只接受 Kubernetes Headless Service 的完整域名，格式为 `service.namespace.svc.cluster-domain`。Service 的 TCP 端口须命名为 `http`。IP、host:port、URL、单 Pod 域名以及没有独立 Pod SRV 目标的 Service 均会阻止启动。只要旧变量 `X_CONSUL_ADDR` 或 `X_CONSUL_AGENT_ADDR` 存在即报错，包括旧变量为空或已设置新变量的情况。
+
+core 用 `_http._tcp.<X_KITEX_REGISTRY>` 查找候选地址，只使用该 Service 下的单 Pod 目标。以 `POD_UID` 对候选端点做确定性排序，同一个 Pod 重启时会优先选择同一候选。它按顺序尝试读取完整启动配置，连接失败时尝试下一个候选。HTTP 状态错误（包括 ACL 拒绝）、Key 缺失或配置非法直接终止启动。选中后，KV、注册、心跳、就绪与注销共用该 Agent 的专用客户端。
 
 KV Value 是一个 YAML 对象，例如：
 
@@ -70,7 +73,7 @@ database:
 - 显式端口必须为 1..65535 的 YAML 整数。0、null、字符串、浮点数和越界值均报错，不回退默认值。
 - 先完成全部配置合并，再校验最终端口；入口的非法端口不会回退到引用端口。单个文件中的重复字段、非法 YAML、多文档或非字符串字段名仍报错。
 - 必需环境变量缺失、任一配置不可达/无读取权限、Key 不存在或内容非法均阻止启动，即使其字段会被入口覆盖也不跳过读取。
-- 配置在任何 Server 创建、Service 注册和监听之前完成加载；后续配置修改需要重启服务才生效。每次 HTTP 读取超时为 10 秒，每个文件接受的 YAML 配置上限为 1 MiB。
+- 配置在任何 Server 创建、Service 注册和监听之前完成加载；后续配置修改需要重启服务才生效。每个候选节点读取完整启动配置的时间上限为 10 秒，每个文件接受的 YAML 配置上限为 1 MiB。
 - 返回的错误不附带配置正文或服务端错误响应正文。
 
 全部配置加载及最终端口校验通过后，使用 Kitex `klog.Infof` 输出覆盖日志。每个被覆盖字段只记录一次，按字段名排序，显示最终生效配置文件的完整 Consul Key，不输出中间覆盖过程、原来源或配置值；仅新增的字段不输出。对象按最终字段记录，列表整体替换时记录列表字段名。
@@ -85,7 +88,7 @@ database:
 
 配置只在启动时读取一次，没有动态监听。Token、配置正文和配置值均不输出（最终服务名及端口除外），配置覆盖日志保持原格式。IDL Service 注册是进程内 Kitex 注册；监听成功后，core 自动向 Consul 登记一个应用实例。准备监听日志不代表已成功绑定端口，实际监听成功以 Kitex 的 `server listen at addr=...` 为准。
 
-Consul 请求使用 `X_CONSUL_ADDR` 明确指定的地址，不使用 SDK 默认地址或其他地址作为回退，也不跟随 HTTP 重定向。日志显示的是请求的端点，当前没有额外查询 Consul 数据中心，也没有按生产或测试名称做环境校验；配置了生产地址就会请求生产地址，不能把日志当作环境隔离机制。
+Consul 请求直连选定的 Pod 端点。启动日志记录该 Agent，Token 只通过请求头传递。HTTP 重定向会视为错误。选择和重试均限定在配置的 Headless Service 下。
 
 Consul ACL 可让研发只修改入口、由管理员维护共享文件；应用 Token 必须能读取所有引用。ACL 保护共享文件本身，入口仍可覆盖共享字段，覆盖行为遵循上述优先级。
 
@@ -194,15 +197,17 @@ x.Server(
 
 core 通过同一个 Agent 原子登记初始检查、续约和注销。心跳与 readiness 使用不同的 TTL 检查 ID，每次启动生成新的检查 ID，旧心跳不能更新新检查。接 monitor 时，SDK 创建初始状态为 critical 的 readiness 检查，首次发现前即执行就绪门控。空的 `monitor.New()` 没有业务检查，进入 Running 后会很快通过；liveness 不直接控制 Consul 就绪状态。
 
-TTL 默认 15 秒，core 每 5 秒续约；状态变化立即唤醒同步任务。任务按实例串行处理并读取最新状态，探针不等待网络请求。同步失败后重试，远端成功才输出就绪同步成功日志，不把本地检查通过当作 Consul 已经更新。同一 Agent 丢失登记时先重建初始检查再应用最新状态。自动注销仅绑定心跳检查，readiness 长期失败时实例仍可恢复。Consul 周期执行清理，实际注销时间可能晚于 2 分钟阈值。
+TTL 默认 15 秒，core 每 5 秒续约；状态变化立即唤醒同步任务。任务按实例串行处理并读取最新状态，探针不等待网络请求。同步失败后重试，远端成功才输出就绪同步成功日志，不把本地检查通过当作 Consul 已经更新。同一 同一 Agent 丢失登记时先重建初始检查再应用最新状态。自动注销仅绑定心跳检查，readiness 长期失败时实例仍可恢复。Consul 周期执行清理，实际注销时间可能晚于 2 分钟阈值。
 
 实例带有 `xkitex.managed` 和 `xkitex.owner` 标签。core 独占管理该实例的检查集合，启动时原子替换本实例遗留检查，避免上一次接 monitor、本次不接而被旧检查卡住；非 core 管理的同 ID 实例会拒绝覆盖。不得在 core 管理的实例上额外挂载需要跨重启保留的检查；其他实例不受影响。
+
+首次注册请求超时后，在选定的 Agent 查询本实例的 owner 标签。确认原写入已生效才继续启动，无法确认则启动失败并在原 Agent 上清理。运行中的健康续约及恢复仍访问原 Agent。
 
 正常停机先停止续约，再通过登记所在 Agent 启用维护模式并注销实例。未确认注销成功时返回错误，由心跳超时回收。所有请求均设置超时，错误日志省略服务端响应正文。
 
 本轮只接入服务注册，没有增加客户端封装、管理平台校验或服务治理。注册实现位于 `internal/registration`，根包没有新增公开方法。
 
-验证包含模拟 Agent、真实 Kitex 多 Service 调用，以及本机临时 Consul 的 ACL/TTL 测试；真实 Agent 测试只使用随机端口和临时目录，不访问现有环境。本机未安装 consul 时，对应测试会明确跳过。
+验证包含模拟 DNS 与 Agent、真实 Kitex 多 Service 调用，以及本机临时 Consul 的 ACL/TTL 测试；真实 Agent 测试只使用随机端口和临时目录，不访问现有环境。本机未安装 consul 时，对应测试会明确跳过。
 
 
 ## 独立数据库模块

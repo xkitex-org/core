@@ -1,6 +1,8 @@
 package registration
 
 import (
+	"go.chaoxizhongzhi.com/xkitex/core/internal/testconsul"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -40,6 +42,7 @@ type fakeAgent struct {
 	failAll, failRegistration int
 	registrationCalls         int
 	commitFailedRegistration  bool
+	registrationTimeout       bool
 	server                    *httptest.Server
 }
 
@@ -97,7 +100,7 @@ func (a *fakeAgent) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.registrationCalls++
-		failing := a.failRegistration == a.registrationCalls
+		failing := a.registrationTimeout || a.failRegistration == a.registrationCalls
 		if !failing || a.commitFailedRegistration {
 			if r.URL.Query().Get("replace-existing-checks") == "true" {
 				a.checks = make(map[string]*api.AgentServiceCheck)
@@ -116,6 +119,10 @@ func (a *fakeAgent) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			a.service = &def
 			a.events = append(a.events, agentEvent{operation: "register", id: def.ID, available: a.available(), definition: &def})
+		}
+		if a.registrationTimeout {
+			<-r.Context().Done()
+			return
 		}
 		if failing {
 			http.Error(w, "private-response-token", 500)
@@ -159,12 +166,10 @@ func (a *fakeAgent) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // fixture 通过真实配置加载建立注册实例，确保注册使用实际配置和 ACL。
-func fixture(t *testing.T, a *fakeAgent, gated bool, agentAddress ...string) (*Controller, *registry.Info) {
+func fixture(t *testing.T, a *fakeAgent, gated bool, additionalAgents ...string) (*Controller, *registry.Info) {
 	t.Helper()
-	values := map[string]string{"X_SERVICE_GROUP": "zmall", "X_SERVICE_NAME": "product", "X_CONSUL_ADDR": a.server.URL, "X_CONSUL_TOKEN": "registry-test-token"}
-	if len(agentAddress) != 0 {
-		values["X_CONSUL_AGENT_ADDR"] = agentAddress[0]
-	}
+	values := map[string]string{"X_SERVICE_GROUP": "zmall", "X_SERVICE_NAME": "product", "X_KITEX_REGISTRY": testconsul.Use(t, append([]string{a.server.URL}, additionalAgents...)...), "POD_UID": testconsul.PodUid, "X_CONSUL_TOKEN": "registry-test-token"}
+
 	settings, err := config.Load(context.Background(), func(key string) (string, bool) { value, ok := values[key]; return value, ok })
 	if err != nil {
 		t.Fatal(err)
@@ -250,37 +255,40 @@ func TestReadinessGateRecoveryAndLateResults(t *testing.T) {
 	}
 }
 
-// TestRegistrationUsesOnlyConfiguredAgent 同时验证分离 KV 端点及整个实例生命周期的固定 Agent。
-func TestRegistrationUsesOnlyConfiguredAgent(t *testing.T) {
-	kv := newAgent(t)
-	agent := newAgent(t)
-	c, info := fixture(t, kv, true, agent.server.URL)
+// TestAllOperationsStayOnSelectedAgent verifies that no operation touches the other SRV endpoint.
+func TestAllOperationsStayOnSelectedAgent(t *testing.T) {
+	a, b := newAgent(t), newAgent(t)
+	c, info := fixture(t, a, true, b.server.URL)
 	if err := c.Register(info); err != nil {
 		t.Fatal(err)
 	}
 	c.state.Report(true, true)
-	eventually(t, agent.snapshot)
+	eventually(t, func() bool { return a.snapshot() || b.snapshot() })
 
-	agent.mu.Lock()
-	heartbeat := agent.checks[c.heartbeatID]
-	readiness := agent.checks[c.readinessID]
-	validChecks := agent.registrationCalls == 1 && heartbeat != nil && readiness != nil &&
+	selected, unused := a, b
+	if b.snapshot() {
+		selected, unused = b, a
+	}
+	selected.mu.Lock()
+	heartbeat := selected.checks[c.heartbeatID]
+	readiness := selected.checks[c.readinessID]
+	validChecks := selected.registrationCalls == 1 && heartbeat != nil && readiness != nil &&
 		heartbeat.DeregisterCriticalServiceAfter == "2m0s" && readiness.DeregisterCriticalServiceAfter == ""
-	agent.mu.Unlock()
+	selected.mu.Unlock()
 	if !validChecks {
 		t.Fatal("expected one registration and automatic deregistration only on the heartbeat")
 	}
 	if err := c.Deregister(info); err != nil {
 		t.Fatal(err)
 	}
-	agent.mu.Lock()
-	removed := agent.service == nil && !agent.badAuth
-	agent.mu.Unlock()
-	kv.mu.Lock()
-	kvOnly := kv.requests == 1 && !kv.badAuth && len(kv.events) == 0
-	kv.mu.Unlock()
-	if !removed || !kvOnly {
-		t.Fatal("agent lifecycle touched the KV endpoint or did not remove the service")
+	selected.mu.Lock()
+	removed := selected.service == nil && !selected.badAuth
+	selected.mu.Unlock()
+	unused.mu.Lock()
+	touched := unused.requests != 0
+	unused.mu.Unlock()
+	if !removed || touched {
+		t.Fatal("agent lifecycle reached a second Agent or did not remove the service")
 	}
 }
 
@@ -314,6 +322,42 @@ func TestRegistrationFailureRollsBackAndRedacts(t *testing.T) {
 	defer a.mu.Unlock()
 	if a.service != nil {
 		t.Fatal("partial registration was retained")
+	}
+}
+
+// The timed-out request can have committed. Check its owner on the selected Agent without ever writing to another.
+func TestRegistrationTimeoutChecksSelectedAgent(t *testing.T) {
+	for _, committed := range []bool{true, false} {
+		name := "absent"
+		if committed {
+			name = "committed"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, b := newAgent(t), newAgent(t)
+			c, info := fixture(t, a, true, b.server.URL)
+			a.mu.Lock()
+			selected, unused := a, b
+			if a.requests == 0 {
+				selected, unused = b, a
+			}
+			a.mu.Unlock()
+			selected.mu.Lock()
+			selected.registrationTimeout = true
+			selected.commitFailedRegistration = committed
+			selected.mu.Unlock()
+			if err := c.Register(info); (err == nil) != committed {
+				t.Fatalf("registration confirmation, committed=%v: %v", committed, err)
+			}
+			unused.mu.Lock()
+			otherRequests := unused.requests
+			unused.mu.Unlock()
+			selected.mu.Lock()
+			writes := selected.registrationCalls
+			selected.mu.Unlock()
+			if writes != 1 || otherRequests != 0 {
+				t.Fatalf("unexpected registration writes or Agent changed: writes=%d other=%d", writes, otherRequests)
+			}
+		})
 	}
 }
 

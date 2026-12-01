@@ -46,7 +46,7 @@ type Controller struct {
 // New 保存同一启动连接和实例状态，不发请求、不登记服务、不启动协程。
 func New(parent context.Context, settings config.Settings, state *lifecycle.State) *Controller {
 	ctx, cancel := context.WithCancel(parent)
-	return &Controller{settings: settings, state: state, client: settings.ConsulAgent(), owner: rand.Text(), ctx: ctx, cancel: cancel, ttl: 15 * time.Second, interval: 5 * time.Second}
+	return &Controller{settings: settings, state: state, client: settings.ConsulClient(), owner: rand.Text(), ctx: ctx, cancel: cancel, ttl: 15 * time.Second, interval: 5 * time.Second}
 }
 
 // Register 由 Kitex 在监听后调用；接探针时首次写入就携带 critical 检查。
@@ -77,7 +77,14 @@ func (c *Controller) Register(source *registry.Info) (err error) {
 	klog.Infof("core: 开始登记实例：service=[%s] instance=[%s] addr=[%s] monitor=[%t]", c.settings.ServiceName, c.id, c.info.Addr, c.state.MonitorEnabled())
 	c.attempted = true
 	if err = c.bootstrap(); err != nil {
-		return err
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		found, checkErr := c.findInstance(true)
+		if checkErr != nil || !found {
+			return errors.Join(err, checkErr)
+		}
+		klog.Infof("core: 已确认超时的 Consul 登记：service=[%s] instance=[%s]", c.settings.ServiceName, c.id)
 	}
 	if c.ctx.Err() != nil || c.state.Phase() != string(lifecycle.Starting) {
 		return fmt.Errorf("core: Consul registration canceled during shutdown")

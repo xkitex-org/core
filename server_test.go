@@ -1,6 +1,8 @@
 package x_test
 
 import (
+	"go.chaoxizhongzhi.com/xkitex/core/internal/testconsul"
+
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -109,7 +111,8 @@ func useConsulConfig(t *testing.T) {
 	t.Cleanup(consul.Close)
 	t.Setenv("X_SERVICE_GROUP", "test")
 	t.Setenv("X_SERVICE_NAME", "api")
-	t.Setenv("X_CONSUL_ADDR", consul.URL)
+	t.Setenv("X_KITEX_REGISTRY", testconsul.Use(t, consul.URL))
+	t.Setenv("POD_UID", testconsul.PodUid)
 	t.Setenv("X_CONSUL_TOKEN", "test-token")
 }
 

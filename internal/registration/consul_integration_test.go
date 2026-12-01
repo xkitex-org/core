@@ -1,6 +1,8 @@
 package registration
 
 import (
+	"go.chaoxizhongzhi.com/xkitex/core/internal/testconsul"
+
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -105,7 +107,7 @@ func TestConsulACLRegistrationAndTTL(t *testing.T) {
 	management, address, token := devAgent(t)
 	for _, gated := range []bool{false, true} {
 		t.Run(fmt.Sprintf("monitor=%t", gated), func(t *testing.T) {
-			values := map[string]string{"X_SERVICE_GROUP": "zmall", "X_SERVICE_NAME": "product", "X_CONSUL_ADDR": address, "X_CONSUL_TOKEN": token}
+			values := map[string]string{"X_SERVICE_GROUP": "zmall", "X_SERVICE_NAME": "product", "X_KITEX_REGISTRY": testconsul.Use(t, address), "POD_UID": testconsul.PodUid, "X_CONSUL_TOKEN": token}
 			settings, err := config.Load(context.Background(), func(key string) (string, bool) { value, ok := values[key]; return value, ok })
 			if err != nil {
 				t.Fatal("application ACL could not read isolated config")

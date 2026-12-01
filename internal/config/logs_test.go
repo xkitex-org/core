@@ -23,13 +23,14 @@ func TestStartupLogsShowSourceAndSuccessfulStages(t *testing.T) {
 	}
 	logs := output.String()
 	stages := []string{
-		"启动配置来源：service=[zmall-product] consul=[http://127.0.0.1:",
+		"启动配置来源：service=[zmall-product] consul=[http://agent-0.",
 		"entry=[config/zmall/product/application.yaml]",
 		"开始读取配置文件：key=[config/zmall/product/application.yaml]",
 		"配置文件读取并解析成功：key=[config/zmall/product/application.yaml]",
 		"开始读取配置文件：key=[config/zmall/shared/base.yaml]",
 		"配置文件读取并解析成功：key=[config/zmall/shared/base.yaml]",
 		"配置文件合并完成：files=[2] priority=[application.yaml 优先]",
+		"已选定 Consul Agent：service=[zmall-product] agent=[agent-0.",
 		"配置[service.port]已被[config/zmall/product/application.yaml]覆盖。",
 		"服务配置生效：name=[zmall-product] port=[9088] port_source=[config/zmall/product/application.yaml]",
 	}
@@ -89,7 +90,7 @@ func TestFailedLoadLogsStageWithoutSuccessOrSecrets(t *testing.T) {
 				}
 			}))
 			defer consul.Close()
-			_, err := Load(context.Background(), lookup(environment(consul.URL)))
+			_, err := Load(context.Background(), lookup(environment(t, consul.URL)))
 			logs := output.String()
 			if err == nil || !strings.Contains(logs, "配置加载失败：") || !strings.Contains(logs, testApplicationKey) {
 				t.Fatal("failed load did not report its configuration key")
@@ -114,20 +115,22 @@ func TestLoggedEndpointMatchesRequestsWithoutFallback(t *testing.T) {
 	for _, redirect := range []bool{false, true} {
 		output := captureOverrideLogs(t)
 		var calls atomic.Int32
+		var host atomic.Value
 		consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
+			host.Store(r.Host)
 			if redirect {
 				http.Redirect(w, r, other.URL, http.StatusFound)
 				return
 			}
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte("{}")}})
 		}))
-		_, err := Load(context.Background(), lookup(environment(consul.URL)))
+		_, err := Load(context.Background(), lookup(environment(t, consul.URL)))
 		consul.Close()
 		if (err != nil) != redirect || calls.Load() != 1 || otherCalls.Load() != 0 {
 			t.Fatal("configuration reader changed endpoint or retried elsewhere")
 		}
-		if !strings.Contains(output.String(), "consul=["+consul.URL+"]") {
+		if !strings.Contains(output.String(), "consul=[http://"+host.Load().(string)+"]") {
 			t.Fatal("logged Consul address does not match actual request target")
 		}
 	}

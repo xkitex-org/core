@@ -1,6 +1,8 @@
 package config
 
 import (
+	"go.chaoxizhongzhi.com/xkitex/core/internal/testconsul"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,10 +16,11 @@ import (
 )
 
 // environment 构造包含必需启动参数的测试环境。
-func environment(address string) map[string]string {
+func environment(t *testing.T, addresses ...string) map[string]string {
+	t.Helper()
 	return map[string]string{
 		"X_SERVICE_GROUP": "zmall", "X_SERVICE_NAME": "product",
-		"X_CONSUL_ADDR": address, "X_CONSUL_TOKEN": "test-token",
+		"X_KITEX_REGISTRY": testconsul.Use(t, addresses...), "POD_UID": testconsul.PodUid, "X_CONSUL_TOKEN": "test-token",
 	}
 }
 
@@ -39,7 +42,7 @@ func TestFixedKeyIdentityAndConfiguredPort(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte("service: {name: cannot-override-identity, port: 9088}\ndatabase: {postgres: {host: internal}}\n")}})
 	}))
 	defer consul.Close()
-	values := environment(strings.TrimPrefix(consul.URL, "http://"))
+	values := environment(t, consul.URL)
 	values["X_SERVICE_GROUP"], values["X_SERVICE_NAME"] = " zmall ", " product "
 	values["X_CONFIG_KEY"] = "legacy/arbitrary/config.yaml"
 	settings, err := Load(context.Background(), lookup(values))
@@ -81,9 +84,9 @@ func TestRequiredEnvironmentAndPathValidationBeforeHTTP(t *testing.T) {
 	var calls atomic.Int32
 	consul := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer consul.Close()
-	for _, key := range []string{"X_SERVICE_GROUP", "X_SERVICE_NAME", "X_CONSUL_ADDR", "X_CONSUL_TOKEN"} {
+	for _, key := range []string{"X_SERVICE_GROUP", "X_SERVICE_NAME", "X_KITEX_REGISTRY", "POD_UID", "X_CONSUL_TOKEN"} {
 		for _, missing := range []string{"", "  "} {
-			values := environment(consul.URL)
+			values := environment(t, consul.URL)
 			values[key] = missing
 			if _, err := Load(context.Background(), lookup(values)); err == nil || !strings.Contains(err.Error(), key) {
 				t.Fatalf("%s missing but accepted: %v", key, err)
@@ -92,7 +95,7 @@ func TestRequiredEnvironmentAndPathValidationBeforeHTTP(t *testing.T) {
 	}
 	for _, key := range []string{"X_SERVICE_GROUP", "X_SERVICE_NAME"} {
 		for _, value := range []string{"../other", "other/app", `other\app`, ".", "..", "bad name", "bad?key", "bad\x00name"} {
-			values := environment(consul.URL)
+			values := environment(t, consul.URL)
 			values[key] = value
 			if _, err := Load(context.Background(), lookup(values)); err == nil {
 				t.Fatalf("invalid %s accepted", key)
@@ -101,20 +104,6 @@ func TestRequiredEnvironmentAndPathValidationBeforeHTTP(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatal("invalid bootstrap values caused an HTTP request")
-	}
-}
-
-// TestConsulAddressValidation 验证 Consul 地址格式及错误信息的凭据脱敏。
-func TestConsulAddressValidation(t *testing.T) {
-	for _, address := range []string{"http://127.0.0.1:8500", "127.0.0.1:8500", "https://consul.internal:8501/"} {
-		if _, err := consulEndpoint("X_CONSUL_ADDR", address); err != nil {
-			t.Fatalf("valid Consul address rejected: %v", err)
-		}
-	}
-	for _, address := range []string{"ftp://host:8500", "http://", "http://host/config", "http://host?x=y", "http://host/#fragment", "http://user:secret-value@host"} {
-		if _, err := consulEndpoint("X_CONSUL_ADDR", address); err == nil || strings.Contains(err.Error(), "secret-value") {
-			t.Fatalf("invalid address accepted or exposed: %v", err)
-		}
 	}
 }
 
@@ -128,7 +117,7 @@ func TestConsulFailuresDoNotReturnPartialOrDefaultConfiguration(t *testing.T) {
 				_, _ = w.Write([]byte("secret-value"))
 			}))
 			defer consul.Close()
-			settings, err := Load(context.Background(), lookup(environment(consul.URL)))
+			settings, err := Load(context.Background(), lookup(environment(t, consul.URL)))
 			if err == nil || settings != (Settings{}) || strings.Contains(err.Error(), "secret-value") {
 				t.Fatalf("failed Consul request returned configuration or leaked body: %+v %v", settings, err)
 			}
@@ -138,7 +127,7 @@ func TestConsulFailuresDoNotReturnPartialOrDefaultConfiguration(t *testing.T) {
 		consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte(body)}})
 		}))
-		settings, err := Load(context.Background(), lookup(environment(consul.URL)))
+		settings, err := Load(context.Background(), lookup(environment(t, consul.URL)))
 		consul.Close()
 		if err == nil || settings != (Settings{}) || strings.Contains(err.Error(), "invalid-secret") {
 			t.Fatalf("bad configuration returned partial settings: %+v %v", settings, err)
@@ -152,7 +141,7 @@ func TestCancelledConsulReadFails(t *testing.T) {
 	defer consul.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	settings, err := Load(ctx, lookup(environment(consul.URL)))
+	settings, err := Load(ctx, lookup(environment(t, consul.URL)))
 	if !errors.Is(err, context.DeadlineExceeded) || settings != (Settings{}) {
 		t.Fatalf("Consul read ignored deadline: %+v %v", settings, err)
 	}
@@ -169,7 +158,7 @@ func TestInvalidSDKResponsesFailWithoutExposingValues(t *testing.T) {
 		consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(body))
 		}))
-		settings, err := Load(context.Background(), lookup(environment(consul.URL)))
+		settings, err := Load(context.Background(), lookup(environment(t, consul.URL)))
 		consul.Close()
 		if err == nil || settings != (Settings{}) || strings.Contains(err.Error(), "secret-value") {
 			t.Fatalf("invalid SDK response accepted or exposed: %+v %v", settings, err)
@@ -213,7 +202,7 @@ func TestLoadReadsImportsOnceWithSameACL(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte(body)}})
 	}))
 	defer consul.Close()
-	settings, err := Load(context.Background(), lookup(environment(consul.URL)))
+	settings, err := Load(context.Background(), lookup(environment(t, consul.URL)))
 	if err != nil || settings.ServiceName != "zmall-product" || settings.Port != 9088 {
 		t.Fatalf("imported startup failed: settings=%+v err=%v", settings, err)
 	}
@@ -237,7 +226,7 @@ func TestUnreadableImportPreventsFallback(t *testing.T) {
 				_, _ = w.Write([]byte("secret-value"))
 			}))
 			defer consul.Close()
-			settings, err := Load(context.Background(), lookup(environment(consul.URL)))
+			settings, err := Load(context.Background(), lookup(environment(t, consul.URL)))
 			if err == nil || settings != (Settings{}) || strings.Contains(err.Error(), "secret-value") {
 				t.Fatalf("unreadable import accepted or exposed: %+v %v", settings, err)
 			}

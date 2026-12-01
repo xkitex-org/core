@@ -125,7 +125,7 @@ func TestManagedServerRegistrationAndMultipleRPC(t *testing.T) {
 		defer cli.Close()
 	}
 	go func() {
-		done <- startWithComponents(ctx, configEnvironment(agent.URL), managedServer, nil, NewMonitor(p), services...)
+		done <- startWithComponents(ctx, configEnvironment(t, agent.URL), managedServer, nil, NewMonitor(p), services...)
 	}()
 	defer func() {
 		cancel()

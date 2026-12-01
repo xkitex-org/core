@@ -70,7 +70,7 @@ func TestDatabaseAndCacheLifecycleTogether(t *testing.T) {
 	registration := NewRegistration(func(s server.Server, h *int, _ ...server.RegisterOption) error {
 		return s.RegisterService(&serviceinfo.ServiceInfo{ServiceName: "Product"}, h)
 	}, new(int))
-	err := startWithResources(context.Background(), configEnvironment(consul.URL), func(_ context.Context, _ config.Settings, state *lifecycle.State, _ <-chan error) server.Server {
+	err := startWithResources(context.Background(), configEnvironment(t, consul.URL), func(_ context.Context, _ config.Settings, state *lifecycle.State, _ <-chan error) server.Server {
 		order = append(order, "rpc-create")
 		if _, err := Cache().WithDataSource("session"); err != nil {
 			t.Fatal(err)
@@ -115,7 +115,7 @@ func TestCacheFailurePreventsRPCAndCloses(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte(cacheApplication)}})
 		}))
 		created := false
-		err := startWithResources(context.Background(), configEnvironment(consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
+		err := startWithResources(context.Background(), configEnvironment(t, consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
 			created = true
 			return &fakeServer{}
 		}, nil, NewMonitor(&testMonitor{}), nil, NewCache(c))
@@ -139,7 +139,7 @@ func TestCacheWithoutMonitorDoesNotPing(t *testing.T) {
 	defer consul.Close()
 	failure := errors.New("registration reached")
 	registration := NewRegistration(func(server.Server, *int, ...server.RegisterOption) error { return failure }, new(int))
-	err := startWithResources(context.Background(), configEnvironment(consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
+	err := startWithResources(context.Background(), configEnvironment(t, consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
 		return &fakeServer{services: make(map[string]*serviceinfo.ServiceInfo)}
 	}, nil, nil, nil, NewCache(c), registration)
 	if !errors.Is(err, failure) || !reflect.DeepEqual(order, []string{"cache-start", "cache-close"}) {

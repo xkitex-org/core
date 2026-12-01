@@ -93,7 +93,7 @@ func TestSentinelUsesSameConfigurationAndConsul(t *testing.T) {
 	registration := NewRegistration(func(s server.Server, h *int, _ ...server.RegisterOption) error {
 		return s.RegisterService(&serviceinfo.ServiceInfo{ServiceName: "Product"}, h)
 	}, new(int))
-	err := startWithSentinel(context.Background(), configEnvironment(consul.URL), func(_ context.Context, settings config.Settings, _ *lifecycle.State, _ <-chan error) server.Server {
+	err := startWithSentinel(context.Background(), configEnvironment(t, consul.URL), func(_ context.Context, settings config.Settings, _ *lifecycle.State, _ <-chan error) server.Server {
 		order = append(order, "rpc-create")
 		if g.client != settings.ConsulClient() || g.service != "demo-api" {
 			t.Fatal("Sentinel got another client or identity")
@@ -132,7 +132,7 @@ func TestSentinelStartupFailurePreventsRPC(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte(sentinelApplication)}})
 		}))
 		created := false
-		err := startWithSentinel(context.Background(), configEnvironment(consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
+		err := startWithSentinel(context.Background(), configEnvironment(t, consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
 			created = true
 			return &fakeServer{}
 		}, nil, nil, nil, nil, NewSentinel(g))
@@ -152,7 +152,7 @@ func TestSentinelBindingRejectsReuseWithoutClosingOwner(t *testing.T) {
 	defer release()
 	var order []string
 	g := &recordingSentinel{order: &order}
-	err = startWithSentinel(context.Background(), configEnvironment("http://127.0.0.1:1"), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
+	err = startWithSentinel(context.Background(), configEnvironment(t, "http://127.0.0.1:1"), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
 		t.Error("duplicate owner reached RPC")
 		return &fakeServer{}
 	}, nil, nil, nil, nil, NewSentinel(g))
@@ -197,7 +197,7 @@ func TestSentinelRulePrefixDefaultsToApplicationDirectory(t *testing.T) {
 				return s.RegisterService(&serviceinfo.ServiceInfo{ServiceName: "Product"}, h)
 			}, new(int))
 			created := false
-			err := startWithSentinel(context.Background(), configEnvironment(consul.URL), func(_ context.Context, settings config.Settings, _ *lifecycle.State, _ <-chan error) server.Server {
+			err := startWithSentinel(context.Background(), configEnvironment(t, consul.URL), func(_ context.Context, settings config.Settings, _ *lifecycle.State, _ <-chan error) server.Server {
 				created = true
 				if settings.ServiceName != "demo-api" {
 					t.Errorf("unexpected service name: %s", settings.ServiceName)

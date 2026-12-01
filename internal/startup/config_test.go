@@ -1,6 +1,8 @@
 package startup
 
 import (
+	"go.chaoxizhongzhi.com/xkitex/core/internal/testconsul"
+
 	"context"
 	"encoding/json"
 	"net/http"
@@ -15,8 +17,9 @@ import (
 )
 
 // configEnvironment 提供启动流程测试所需的服务身份及 Consul 连接参数。
-func configEnvironment(address string) func(string) (string, bool) {
-	values := map[string]string{"X_SERVICE_GROUP": "demo", "X_SERVICE_NAME": "api", "X_CONSUL_ADDR": address, "X_CONSUL_TOKEN": "test-token"}
+func configEnvironment(t *testing.T, address string) func(string) (string, bool) {
+	t.Helper()
+	values := map[string]string{"X_SERVICE_GROUP": "demo", "X_SERVICE_NAME": "api", "X_KITEX_REGISTRY": testconsul.Use(t, address), "POD_UID": testconsul.PodUid, "X_CONSUL_TOKEN": "test-token"}
 	return func(key string) (string, bool) { value, ok := values[key]; return value, ok }
 }
 
@@ -39,7 +42,7 @@ func TestConfigurationIsLoadedBeforeServerAndRegistration(t *testing.T) {
 		registered = true
 		return actual.RegisterService(&serviceinfo.ServiceInfo{ServiceName: "IDLService"}, new(int))
 	}, new(int))
-	err := start(context.Background(), configEnvironment(consul.URL), func(settings config.Settings) server.Server {
+	err := start(context.Background(), configEnvironment(t, consul.URL), func(settings config.Settings) server.Server {
 		if !fetched.Load() || settings.ServiceName != "demo-api" || settings.Port != 9088 {
 			t.Fatalf("server created without valid configuration: %+v", settings)
 		}
@@ -58,7 +61,7 @@ func TestConfigurationFailurePreventsCreationAndRegistration(t *testing.T) {
 		}))
 		created, registered := false, false
 		registration := NewRegistration(func(server.Server, *int, ...server.RegisterOption) error { registered = true; return nil }, new(int))
-		err := start(context.Background(), configEnvironment(consul.URL), func(config.Settings) server.Server {
+		err := start(context.Background(), configEnvironment(t, consul.URL), func(config.Settings) server.Server {
 			created = true
 			return &fakeServer{}
 		}, registration)
@@ -95,7 +98,7 @@ func TestImportedConfigurationFailurePreventsStartup(t *testing.T) {
 			defer consul.Close()
 			created, registered := false, false
 			registration := NewRegistration(func(server.Server, *int, ...server.RegisterOption) error { registered = true; return nil }, new(int))
-			err := start(context.Background(), configEnvironment(consul.URL), func(config.Settings) server.Server {
+			err := start(context.Background(), configEnvironment(t, consul.URL), func(config.Settings) server.Server {
 				created = true
 				return &fakeServer{}
 			}, registration)

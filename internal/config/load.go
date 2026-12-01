@@ -2,9 +2,10 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net/url"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,7 +20,6 @@ type Settings struct {
 	ServiceName string
 	Port        int
 	consul      *consulReader
-	agent       *consulReader
 }
 
 // Load 在启动时读取固定入口及其引用配置，合并校验后返回服务启动参数。
@@ -52,17 +52,9 @@ func readSnapshot(ctx context.Context, lookup func(string) (string, bool), logf 
 	if err != nil {
 		return nil, err
 	}
-	rawEndpoint, _ := lookup("X_CONSUL_ADDR")
-	endpoint, err := consulEndpoint("X_CONSUL_ADDR", rawEndpoint)
+	service, podUid, err := registrySettings(lookup)
 	if err != nil {
 		return nil, err
-	}
-	agentEndpoint := endpoint
-	if raw, _ := lookup("X_CONSUL_AGENT_ADDR"); strings.TrimSpace(raw) != "" {
-		agentEndpoint, err = consulEndpoint("X_CONSUL_AGENT_ADDR", raw)
-		if err != nil {
-			return nil, err
-		}
 	}
 	rawToken, _ := lookup("X_CONSUL_TOKEN")
 	token := strings.TrimSpace(rawToken)
@@ -72,12 +64,38 @@ func readSnapshot(ctx context.Context, lookup func(string) (string, bool), logf 
 	if strings.ContainsAny(token, "\r\n") {
 		return nil, fmt.Errorf("core: X_CONSUL_TOKEN contains invalid characters")
 	}
-	logf("core: 启动配置来源：service=[%s] consul=[%s://%s] entry=[%s]", id.name, endpoint.Scheme, endpoint.Host, id.key)
-	reader, closeReader, err := newConsulReader(endpoint, token)
+	addresses, err := discoverAgents(ctx, service, podUid)
 	if err != nil {
 		return nil, err
 	}
-	defer closeReader()
+	var unavailable error
+	for _, address := range addresses {
+		value, err := readSnapshotFromAgent(ctx, id, address, token, logf)
+		if err == nil {
+			return value, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !errors.Is(err, errAgentConnection) {
+			return nil, err
+		}
+		logf("core: Consul Agent 连接失败：service=[%s] agent=[%s] error=[%v]", id.name, address, err)
+		unavailable = err
+	}
+	return nil, fmt.Errorf("core: all Consul Agents for %s are unreachable: %w", service, unavailable)
+}
+
+func readSnapshotFromAgent(ctx context.Context, id identity, address, token string, logf func(string, ...any)) (*snapshot, error) {
+	const timeout = 10 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	logf("core: 启动配置来源：service=[%s] consul=[http://%s] entry=[%s]", id.name, address, id.key)
+	reader, err := newConsulReader(address, token)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.transport.CloseIdleConnections()
 	application, err := loadApplicationLogged(ctx, id.key, reader.read, logf)
 	if err != nil {
 		return nil, err
@@ -90,39 +108,13 @@ func readSnapshot(ctx context.Context, lookup func(string) (string, bool), logf 
 	if err != nil {
 		return nil, fmt.Errorf("core: 合并配置编码失败")
 	}
-	agent := reader
-	if agentEndpoint.Host != endpoint.Host || agentEndpoint.Scheme != endpoint.Scheme {
-		agent, _, err = newConsulReader(agentEndpoint, token)
-		if err != nil {
-			return nil, err
-		}
-	}
-	logf("core: Consul 实例登记端点：service=[%s] agent=[%s://%s]", id.name, agentEndpoint.Scheme, agentEndpoint.Host)
+	logf("core: 已选定 Consul Agent：service=[%s] agent=[%s]", id.name, address)
 	return &snapshot{
 		entryKey:    id.key,
-		settings:    Settings{ServiceName: id.name, Port: port, consul: reader, agent: agent},
+		settings:    Settings{ServiceName: id.name, Port: port, consul: reader},
 		application: application,
 		body:        body,
 	}, nil
-}
-
-// consulEndpoint 读取并校验 Consul 地址，未声明协议时使用 HTTP。
-func consulEndpoint(key, raw string) (*url.URL, error) {
-	address := strings.TrimSpace(raw)
-	if address == "" {
-		return nil, fmt.Errorf("core: %s is required", key)
-	}
-	if !strings.Contains(address, "://") {
-		address = "http://" + address
-	}
-	endpoint, err := url.Parse(address)
-	if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
-		return nil, fmt.Errorf("core: %s must be an HTTP(S) Consul address", key)
-	}
-	if endpoint.User != nil || (endpoint.Path != "" && endpoint.Path != "/") || endpoint.ForceQuery || endpoint.RawQuery != "" || strings.Contains(address, "#") || endpoint.Opaque != "" {
-		return nil, fmt.Errorf("core: %s must not contain credentials, a path, query or fragment", key)
-	}
-	return endpoint, nil
 }
 
 // parsePort 从合并后的配置提取服务端口，仅在端口缺省时使用默认值。

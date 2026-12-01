@@ -70,7 +70,7 @@ func TestExplicitLoggerLifecycleAndMergedSection(t *testing.T) {
 	defer consul.Close()
 	s := &fakeServer{services: map[string]*serviceinfo.ServiceInfo{"TestService": {}}}
 	registration := NewRegistration(func(server.Server, *int, ...server.RegisterOption) error { return nil }, new(int))
-	err := startWithLogging(context.Background(), configEnvironment(consul.URL), func(config.Settings) server.Server {
+	err := startWithLogging(context.Background(), configEnvironment(t, consul.URL), func(config.Settings) server.Server {
 		if l.configured != 1 || l.closed != 0 {
 			t.Fatal("service created before logger configuration or after logger close")
 		}
@@ -115,7 +115,7 @@ func TestLoggerFailuresCloseResourcesAndPreventStartup(t *testing.T) {
 				}
 				return nil
 			}, new(int))
-			err := startWithLogging(context.Background(), configEnvironment(consul.URL), func(config.Settings) server.Server { return s }, NewLogging(l), registration)
+			err := startWithLogging(context.Background(), configEnvironment(t, consul.URL), func(config.Settings) server.Server { return s }, NewLogging(l), registration)
 			if err == nil || l.closed != 1 || (stage != "fetch" && !errors.Is(err, failure)) || (stage != "close" && s.runs != 0) {
 				t.Fatalf("failed logger lifecycle: %v closed=%d runs=%d", err, l.closed, s.runs)
 			}
@@ -139,7 +139,7 @@ func TestOmittedOptionLeavesExistingLoggerUntouched(t *testing.T) {
 	defer consul.Close()
 	s := &fakeServer{services: map[string]*serviceinfo.ServiceInfo{"Test": {}}}
 	registration := NewRegistration(func(server.Server, *int, ...server.RegisterOption) error { return nil }, new(int))
-	if err := start(context.Background(), configEnvironment(consul.URL), func(config.Settings) server.Server { return s }, registration); err != nil {
+	if err := start(context.Background(), configEnvironment(t, consul.URL), func(config.Settings) server.Server { return s }, registration); err != nil {
 		t.Fatal(err)
 	}
 	if klog.DefaultLogger() != l || l.configured != 0 || l.closed != 0 {
@@ -171,7 +171,7 @@ func TestPlainAndSyncOnlyLoggers(t *testing.T) {
 		}))
 		s := &fakeServer{services: map[string]*serviceinfo.ServiceInfo{"Test": {}}}
 		registration := NewRegistration(func(server.Server, *int, ...server.RegisterOption) error { return nil }, new(int))
-		err := startWithLogging(context.Background(), configEnvironment(consul.URL), func(config.Settings) server.Server { return s }, NewLogging(selected), registration)
+		err := startWithLogging(context.Background(), configEnvironment(t, consul.URL), func(config.Settings) server.Server { return s }, NewLogging(selected), registration)
 		consul.Close()
 		if err != nil || (withSync && syncer.syncs != 1) || s.runs != 1 {
 			t.Fatalf("third-party logger rejected or not flushed: %v", err)

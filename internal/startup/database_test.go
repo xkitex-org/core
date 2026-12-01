@@ -101,7 +101,7 @@ func TestDatabaseConfigurationAndDrainOrder(t *testing.T) {
 	registration := NewRegistration(func(s server.Server, handler *int, _ ...server.RegisterOption) error {
 		return s.RegisterService(&serviceinfo.ServiceInfo{ServiceName: "Product"}, handler)
 	}, new(int))
-	err := startWithDatabase(context.Background(), configEnvironment(consul.URL), func(_ context.Context, _ config.Settings, state *lifecycle.State, _ <-chan error) server.Server {
+	err := startWithDatabase(context.Background(), configEnvironment(t, consul.URL), func(_ context.Context, _ config.Settings, state *lifecycle.State, _ <-chan error) server.Server {
 		order = append(order, "rpc-create")
 		if _, err := Database().WithDataSource("second"); err != nil {
 			t.Fatal(err)
@@ -142,7 +142,7 @@ func TestDatabaseFailureAndMissingMonitorProtocol(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"Value": []byte(databaseApplication)}})
 		}))
 		created := false
-		err := startWithDatabase(context.Background(), configEnvironment(consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
+		err := startWithDatabase(context.Background(), configEnvironment(t, consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
 			created = true
 			return &fakeServer{}
 		}, nil, NewMonitor(&testMonitor{}), NewDatabase(d))
@@ -166,7 +166,7 @@ func TestNoMonitorDoesNotRunDependencyChecks(t *testing.T) {
 	defer consul.Close()
 	failure := errors.New("registration reached")
 	registration := NewRegistration(func(server.Server, *int, ...server.RegisterOption) error { return failure }, new(int))
-	err := startWithDatabase(context.Background(), configEnvironment(consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
+	err := startWithDatabase(context.Background(), configEnvironment(t, consul.URL), func(context.Context, config.Settings, *lifecycle.State, <-chan error) server.Server {
 		return &fakeServer{services: make(map[string]*serviceinfo.ServiceInfo)}
 	}, nil, nil, NewDatabase(d), registration)
 	if !errors.Is(err, failure) {
